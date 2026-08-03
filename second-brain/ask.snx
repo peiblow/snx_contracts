@@ -27,6 +27,14 @@ contract VaultAssistant {
       method: "POST"
     }
 
+    skills [
+      {
+        name:    "vault_snapshot"
+        content: "./skills/vault_snapshot.md"
+        uses:    [list_notes]
+      }
+    ]
+
     tool list_notes {
       description: "Lists every note in the vault (full paths). Call this FIRST so you only ever cite or read notes that actually exist — never invent a title."
       steps: [
