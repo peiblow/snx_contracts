@@ -1,0 +1,205 @@
+import AnalystGates from "./policies.snx"
+
+contract RepoAnalyst {
+  agent Analyst {
+    version: "1.0.0"
+    owner: 0x8E90A001
+    purpose: "repository_analyst"
+
+    model {
+      provider:    "ollama"
+      name:        "qwen3:8b-24k"
+      temperature: 0
+      maxTokens:   8192
+    }
+
+    behavior {
+      systemPrompt: "./prompts/analyst.md"
+      maxSteps:     40
+      onDeny:       "reflect"
+      onError:      "abort"
+      onFinish:     "write_report"
+    }
+
+    trigger {
+      type:   "http"
+      route:  "/repo/analyze"
+      method: "POST"
+    }
+
+    // knowledge {
+    //   source ArchitectureDocs {
+    //     index: "architecture_docs"
+    //     embeddingModel: "nomic-embed-text"
+    //     ingest {
+    //         provider: "filesystem"
+    //         path: "/vault/Architecture"
+    //         pattern: "**/*.md"
+    //     }
+    //     chunkSize: 1024
+    //   }
+    // }
+
+    tool retrieve_architecture_docs {
+      description: "Retrieves architecture documentation from the knowledge source."
+      steps: [
+        {
+          function: AnalystGates.retrieveArchitectureDocs,
+          input: { query: String },
+          action: { source: knowledge.ArchitectureDocs, query: input.query, limit: input.limit }
+        }
+      ]
+    }
+
+    tool repo_info {
+      description: "Fetches the GitHub metadata of the repository: description, primary language, default branch, license, archived flag, last push, and `permissions.push` (whether you may open a PR). Call this FIRST. repo is `owner/name`."
+      steps: [
+        {
+          function: AnalystGates.repoInfo,
+          input: { repo: String },
+          action: { type: "http", method: "GET", url: getEnv("GITHUB_API_URL") + "/repos/" + repo, headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") } }
+        }
+      ]
+    }
+
+    tool list_files {
+      description: "Lists the full file tree of the repository at a ref (JSON from the GitHub git/trees API; entries with type `blob` are files). Call it once, after repo_info. Only ever read paths that appear in this tree. Use ref `HEAD` unless the user asked for a specific branch."
+      steps: [
+        {
+          function: AnalystGates.listFiles,
+          input: { repo: String, ref: String },
+          action: { type: "http", method: "GET", url: getEnv("GITHUB_API_URL") + "/repos/" + repo + "/git/trees/" + ref + "?recursive=1", headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") } }
+        }
+      ]
+    }
+
+    tool read_file {
+      description: "Reads the raw content of one file of the repository, by the exact path from list_files. Use it for manifests (package.json, pom.xml, go.mod, requirements.txt…), entrypoints, configs and the source files your findings depend on. Read a file BEFORE fixing it — a fix replaces the whole file."
+      steps: [
+        {
+          function: AnalystGates.readFile,
+          input: { repo: String, ref: String, path: String },
+          action: { type: "http", method: "GET", url: getEnv("GITHUB_RAW_URL") + "/" + repo + "/" + ref + "/" + path, headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") } }
+        }
+      ]
+    }
+
+    tool list_contributors {
+      description: "Returns the top 20 contributors of the repository with their commit counts. Use it to judge how concentrated authorship is (bus factor). Call it at most once."
+      steps: [
+        {
+          function: AnalystGates.listContributors,
+          input: { repo: String },
+          action: { type: "http", method: "GET", url: getEnv("GITHUB_API_URL") + "/repos/" + repo + "/contributors?per_page=20", headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") } }
+        }
+      ]
+    }
+
+    tool get_branch {
+      description: "PR step 1. Returns the tip of a branch. Use the repository's default_branch from repo_info. From the response take `commit.sha` (the parent of your commit) and `commit.commit.tree.sha` (the base tree)."
+      steps: [
+        {
+          function: AnalystGates.getBranch,
+          input: { repo: String, branch: String },
+          action: { type: "http", method: "GET", url: getEnv("GITHUB_API_URL") + "/repos/" + repo + "/branches/" + branch, headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") } }
+        }
+      ]
+    }
+
+    tool create_tree {
+      description: "PR step 2. Writes ONE fixed file on top of base_tree and returns a new tree (take its `sha`). content is the COMPLETE new file content, not a diff. To fix several files, call it again with base_tree = the sha returned by the previous call."
+      steps: [
+        {
+          function: AnalystGates.createTree,
+          input: { repo: String, base_tree: String, path: String, content: String },
+          action: {
+            type:    "http",
+            method:  "POST",
+            url:     getEnv("GITHUB_API_URL") + "/repos/" + repo + "/git/trees",
+            headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") },
+            body: {
+              base_tree: base_tree,
+              tree: [
+                { path: path, mode: "100644", type: "blob", content: content }
+              ]
+            }
+          }
+        }
+      ]
+    }
+
+    tool create_commit {
+      description: "PR step 3. Creates a commit from the final tree (last create_tree sha) whose parent is the branch tip (commit.sha from get_branch). Returns the commit; take its `sha`."
+      steps: [
+        {
+          function: AnalystGates.createCommit,
+          input: { repo: String, message: String, tree_sha: String, parent_sha: String },
+          action: {
+            type:    "http",
+            method:  "POST",
+            url:     getEnv("GITHUB_API_URL") + "/repos/" + repo + "/git/commits",
+            headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") },
+            body: {
+              message: message,
+              tree:    tree_sha,
+              parents: [parent_sha]
+            }
+          }
+        }
+      ]
+    }
+
+    tool create_branch {
+      description: "PR step 4. Creates a NEW branch pointing at your commit. ref must be `refs/heads/repo-analyst/<short-slug>`. It can only create branches — it can never move or overwrite an existing one."
+      steps: [
+        {
+          function: AnalystGates.createBranch,
+          input: { repo: String, ref: String, sha: String },
+          action: {
+            type:    "http",
+            method:  "POST",
+            url:     getEnv("GITHUB_API_URL") + "/repos/" + repo + "/git/refs",
+            headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") },
+            body: {
+              ref: ref,
+              sha: sha
+            }
+          }
+        }
+      ]
+    }
+
+    tool open_pull_request {
+      description: "PR step 5. Opens the pull request from your branch (head = `repo-analyst/<short-slug>`, without refs/heads/) into the default branch (base). body explains each fix and links it to the finding. Returns the PR; its `html_url` goes in the report."
+      steps: [
+        {
+          function: AnalystGates.openPullRequest,
+          input: { repo: String, title: String, head: String, base: String, body: String },
+          action: {
+            type:    "http",
+            method:  "POST",
+            url:     getEnv("GITHUB_API_URL") + "/repos/" + repo + "/pulls",
+            headers: { "Authorization": "Bearer " + getEnv("GITHUB_TOKEN") },
+            body: {
+              title: title,
+              head:  head,
+              base:  base,
+              body:  body
+            }
+          }
+        }
+      ]
+    }
+
+    tool write_report {
+      description: "Writes the final analysis report. Call this exactly once, at the very end (after the pull request). filename is just a filename ending in .md (no folders); content is the full Markdown report. The report is stored in the reports folder by the contract."
+      steps: [
+        {
+          function: AnalystGates.writeReport,
+          input: { filename: String, content: String },
+          action: { type: "filesystem", operation: "write", path: getEnv("REPORTS_DIR") + "/" + filename }
+        }
+      ]
+    }
+  }
+}

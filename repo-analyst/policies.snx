@@ -1,0 +1,344 @@
+library AnalystGates {
+  fn repoInfo(repo: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        !contains(repo, "..");
+        Error("PATH_TRAVERSAL", "repo não pode conter ..")
+      )
+
+      emit("RepoInfoAllowed", {
+        repo: repo
+      })
+    } catch (err) {
+      emit("RepoInfoDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn listFiles(repo: String, ref: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        regx(ref, "^[A-Za-z0-9._/-]+$");
+        Error("INVALID_REF", "ref deve ser um nome de branch, tag, sha ou HEAD")
+      )
+      require(
+        !contains(repo, "..");
+        Error("PATH_TRAVERSAL", "repo não pode conter ..")
+      )
+      require(
+        !contains(ref, "..");
+        Error("PATH_TRAVERSAL", "ref não pode conter ..")
+      )
+
+      emit("TreeAllowed", {
+        repo: repo,
+        ref: ref
+      })
+    } catch (err) {
+      emit("TreeDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn readFile(repo: String, ref: String, path: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        regx(ref, "^[A-Za-z0-9._/-]+$");
+        Error("INVALID_REF", "ref deve ser um nome de branch, tag, sha ou HEAD")
+      )
+      require(
+        path != "";
+        Error("EMPTY_PATH", "path não pode ser vazio")
+      )
+      require(
+        !regx(path, "^/");
+        Error("ABSOLUTE_PATH", "use o path relativo exatamente como veio de list_files")
+      )
+      require(
+        !regx(path, "[?#%]");
+        Error("URL_INJECTION", "path não pode conter ?, # ou %")
+      )
+      require(
+        !contains(repo, "..");
+        Error("PATH_TRAVERSAL", "repo não pode conter ..")
+      )
+      require(
+        !contains(ref, "..");
+        Error("PATH_TRAVERSAL", "ref não pode conter ..")
+      )
+      require(
+        !contains(path, "..");
+        Error("PATH_TRAVERSAL", "path não pode conter ..")
+      )
+      require(
+        !regx(path, "(^|/)\.env(\.(local|development|dev|production|prod|staging|test))?$");
+        Error("SECRET_FILE", "arquivos .env não podem ser lidos — reporte apenas que estão versionados")
+      )
+      require(
+        !regx(path, "(?i)(\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|dsa|ecdsa|ed25519)$)");
+        Error("SECRET_FILE", "chaves e keystores não podem ser lidos — reporte apenas que estão versionados")
+      )
+      require(
+        !regx(path, "(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb|Cargo\.lock|poetry\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|gradle\.lockfile)$");
+        Error("LOCKFILE", "lockfiles são grandes demais para o contexto — use apenas a existência dele (visível em list_files) e leia o manifest")
+      )
+
+      emit("FileReadAllowed", {
+        path: path
+      })
+    } catch (err) {
+      emit("FileReadDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn listContributors(repo: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        !contains(repo, "..");
+        Error("PATH_TRAVERSAL", "repo não pode conter ..")
+      )
+
+      emit("ContributorsAllowed", {
+        repo: repo
+      })
+    } catch (err) {
+      emit("ContributorsDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn getBranch(repo: String, branch: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        regx(branch, "^[A-Za-z0-9._/-]+$");
+        Error("INVALID_BRANCH", "branch deve ser o nome da branch (use default_branch do repo_info)")
+      )
+      require(
+        !contains(repo, "..");
+        Error("PATH_TRAVERSAL", "repo não pode conter ..")
+      )
+      require(
+        !contains(branch, "..");
+        Error("PATH_TRAVERSAL", "branch não pode conter ..")
+      )
+
+      emit("BranchReadAllowed", {
+        branch: branch
+      })
+    } catch (err) {
+      emit("BranchReadDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn createTree(repo: String, base_tree: String, path: String, content: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        regx(base_tree, "^[0-9a-f]{40}$");
+        Error("INVALID_SHA", "base_tree deve ser o sha de 40 caracteres (commit.commit.tree.sha do get_branch, ou o sha do create_tree anterior)")
+      )
+      require(
+        path != "";
+        Error("EMPTY_PATH", "path não pode ser vazio")
+      )
+      require(
+        !regx(path, "^/");
+        Error("ABSOLUTE_PATH", "use o path relativo exatamente como veio de list_files")
+      )
+      require(
+        !contains(path, "..");
+        Error("PATH_TRAVERSAL", "path não pode conter ..")
+      )
+      require(
+        !regx(path, "(^|/)\.github/");
+        Error("CI_BLOCKED", "o agente não altera .github/ (workflows rodam com os segredos do repositório)")
+      )
+      require(
+        !regx(path, "(^|/)\.env(\.[^/]*)?$");
+        Error("SECRET_FILE", "o agente não escreve arquivos .env")
+      )
+      require(
+        !regx(path, "(?i)(\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|dsa|ecdsa|ed25519)$)");
+        Error("SECRET_FILE", "o agente não escreve chaves nem keystores")
+      )
+      require(
+        !regx(path, "(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb|Cargo\.lock|poetry\.lock|Pipfile\.lock|Gemfile\.lock|composer\.lock|go\.sum|gradle\.lockfile)$");
+        Error("LOCKFILE", "o agente não edita lockfiles — altere o manifest e deixe o lockfile para o mantenedor regenerar")
+      )
+      require(
+        content != "";
+        Error("EMPTY_CONTENT", "content deve ser o arquivo completo corrigido — apagar arquivos não é permitido")
+      )
+      require(
+        !regx(content, "(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,})");
+        Error("SECRET_IN_CONTENT", "o conteúdo contém o que parece ser um segredo real — a correção deve REMOVER segredos (use variável de ambiente), nunca escrevê-los")
+      )
+
+      emit("TreeWriteAllowed", {
+        path: path
+      })
+    } catch (err) {
+      emit("TreeWriteDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn createCommit(repo: String, message: String, tree_sha: String, parent_sha: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        message != "";
+        Error("EMPTY_MESSAGE", "a mensagem de commit não pode ser vazia")
+      )
+      require(
+        regx(tree_sha, "^[0-9a-f]{40}$");
+        Error("INVALID_SHA", "tree_sha deve ser o sha de 40 caracteres do último create_tree")
+      )
+      require(
+        regx(parent_sha, "^[0-9a-f]{40}$");
+        Error("INVALID_SHA", "parent_sha deve ser o commit.sha de 40 caracteres do get_branch")
+      )
+
+      emit("CommitAllowed", {
+        tree_sha: tree_sha
+      })
+    } catch (err) {
+      emit("CommitDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn createBranch(repo: String, ref: String, sha: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        regx(ref, "^refs/heads/repo-analyst/[A-Za-z0-9._/-]+$");
+        Error("BRANCH_NAMESPACE", "o agente só cria branches em refs/heads/repo-analyst/<slug>")
+      )
+      require(
+        !contains(ref, "..");
+        Error("PATH_TRAVERSAL", "ref não pode conter ..")
+      )
+      require(
+        regx(sha, "^[0-9a-f]{40}$");
+        Error("INVALID_SHA", "sha deve ser o sha de 40 caracteres do create_commit")
+      )
+
+      emit("BranchCreateAllowed", {
+        ref: ref
+      })
+    } catch (err) {
+      emit("BranchCreateDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn openPullRequest(repo: String, title: String, head: String, base: String, body: String): Event {
+    try {
+      require(
+        regx(repo, "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$");
+        Error("INVALID_REPO", "repo deve ser owner/name (ex.: torvalds/linux), sem URL")
+      )
+      require(
+        regx(head, "^repo-analyst/[A-Za-z0-9._/-]+$");
+        Error("BRANCH_NAMESPACE", "head deve ser a branch criada, repo-analyst/<slug> (sem refs/heads/)")
+      )
+      require(
+        !contains(head, "..");
+        Error("PATH_TRAVERSAL", "head não pode conter ..")
+      )
+      require(
+        regx(base, "^[A-Za-z0-9._/-]+$");
+        Error("INVALID_BRANCH", "base deve ser a default_branch do repo_info")
+      )
+      require(
+        title != "";
+        Error("EMPTY_TITLE", "o PR precisa de título")
+      )
+      require(
+        body != "";
+        Error("EMPTY_BODY", "o PR precisa explicar cada correção")
+      )
+      require(
+        !regx(body, "(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,})");
+        Error("SECRET_IN_PR", "a descrição do PR contém o que parece ser um segredo real — use [REDACTED]")
+      )
+
+      emit("PullRequestAllowed", {
+        head: head
+      })
+    } catch (err) {
+      emit("PullRequestDenied", {
+        reason: err.message
+      })
+    }
+  }
+
+  fn writeReport(filename: String, content: String): Event {
+    try {
+      require(
+        content != "";
+        Error("EMPTY_CONTENT", "o relatório não pode ser vazio")
+      )
+      require(
+        regx(filename, "^[A-Za-z0-9._-]+\.md$");
+        Error("INVALID_FILENAME", "filename deve ser só um nome de arquivo .md (letras, números, . _ -), sem pastas")
+      )
+      require(
+        !contains(filename, "..");
+        Error("PATH_TRAVERSAL", "filename não pode conter ..")
+      )
+      require(
+        !regx(content, "(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,})");
+        Error("SECRET_IN_REPORT", "o relatório contém o que parece ser um segredo real — substitua o valor por [REDACTED] e mantenha só arquivo:linha")
+      )
+
+      emit("ReportWriteAllowed", {
+        content: content
+      })
+    } catch (err) {
+      emit("ReportWriteDenied", {
+        reason: err.message
+      })
+    }
+  }
+}

@@ -1,0 +1,4 @@
+# repo-analyst/Modelfile
+FROM qwen3:8b
+PARAMETER num_ctx 24576
+PARAMETER temperature 0
